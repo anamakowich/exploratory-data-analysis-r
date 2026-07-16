@@ -1,0 +1,423 @@
+---
+title: "Curso de Especialização em *Data Science* e Estatística Aplicada\n
+       Módulo I - Banco de Dados"
+subtitle: 'Atividade Avaliativa — Importação, Limpeza e Pipeline SQL→R'
+author: "Aluno(a): Ana Flavia Filla Makowich"
+date: "Entrega até 20/07/2026, 23h59 (AVA)"
+output:
+  pdf_document:
+    latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, eval = FALSE,
+                      message = FALSE, warning = FALSE)
+```
+
+# Instruções
+
+Esta é a **atividade avaliativa** da disciplina de Banco de Dados. Ela integra todo o conteúdo visto: importação de dados em R, diagnóstico, modelo relacional, manipulação com `dplyr` e o pipeline **SQL→R** com `DBI`/`RSQLite`.
+
+- A atividade é **individual** e vale de **0 a 10 pontos**.
+- Complete os blocos de código onde há lacunas (`___`) ou onde está escrito `# seu código aqui`. Onde houver pergunta de interpretação, responda no próprio comentário.
+- Ao terminar, **compile** com **Knit → Knit to PDF** e envie no AVA **dois arquivos**: o `.Rmd` e o `.pdf` gerado.
+- Antes de compilar, retire o `eval = FALSE` do bloco `setup` (ou troque por `eval = TRUE`) para que o seu código seja executado no PDF.
+
+> **Pré-requisito:** os arquivos `nascimentos.csv` e `uf_referencia.csv` devem estar na mesma pasta deste documento. Confirme com `file.exists()`.
+
+## O conjunto de dados
+
+Você recebeu **duas tabelas** que formam um pequeno modelo relacional de **nascidos vivos** (padrão SINASC/DataSUS), entre 2019 e 2023:
+
+- `nascimentos.csv` — tabela-fato, com **problemas de qualidade intencionais**. Chave primária: `ID_NASCIMENTO`.
+- `uf_referencia.csv` — dimensão geográfica (`UF`, `REGIAO`). `UF` é a chave estrangeira que liga as duas tabelas.
+
+### Dicionário — `nascimentos.csv`
+
+| Variável | Tipo esperado | Descrição |
+|---|---|---|
+| `ID_NASCIMENTO` | int | Identificador único (PK) |
+| `ANO` | int | Ano do nascimento (2019–2023) |
+| `UF` | chr | Sigla do estado (FK → `uf_referencia`) |
+| `SEXO` | chr | Sexo do bebê (texto com grafias variadas) |
+| `IDADE_MAE` | int | Idade da mãe em anos |
+| `PESO_GRAMAS` | int | Peso ao nascer, em gramas |
+| `SEMANAS_GESTACAO` | int | Idade gestacional em semanas |
+| `TIPO_PARTO` | int | 1 = Vaginal, 2 = Cesáreo |
+| `CONSULTAS_PRENATAL` | int | Número de consultas de pré-natal |
+| `APGAR5` | int | Apgar no 5º minuto (0 a 10) |
+
+: Dicionário de variáveis
+
+---
+
+# Parte 1 — Importação e diagnóstico (1,5 pt)
+
+## 1.1 Pacotes e importação (0,5 pt)
+
+**Q1.** Carregue os pacotes e importe as duas tabelas. Confirme as dimensões.
+
+```{r q1, eval=TRUE}
+library(dplyr)
+library(skimr)
+library(visdat)
+library(kableExtra)
+library(DBI)
+library(RSQLite)
+
+nascimentos <- read.csv("nascimentos.csv",   stringsAsFactors = FALSE)
+uf_ref      <- read.csv("uf_referencia.csv", stringsAsFactors = FALSE)
+
+# Mostre as dimensões das duas tabelas
+dim(nascimentos)
+dim(uf_ref)
+```
+
+## 1.2 Diagnóstico (1,0 pt)
+
+**Q2.** Use `str()` e `skim()` para inspecionar `nascimentos`. Em seguida, gere o mapa de valores ausentes com `vis_miss()`. Quais variáveis parecem ter problema de tipo ou de valores ausentes?
+
+```{r q2}
+# str(), skim() e vis_miss()
+str(nascimentos)
+skim(nascimentos)
+vis_miss(nascimentos)
+        
+```
+
+```{r q2_anotacao}
+# Variáveis com tipo suspeito: a variável PESO_GRAMAS
+# Variáveis com valores ausentes: tanto a IDADE_MAE como PESO_GRAMAS
+```
+
+---
+
+# Parte 2 — Limpeza com `dplyr` (2,5 pt)
+
+A cada item: **diagnostique**, **decida** e **execute**, documentando a justificativa no comentário.
+
+## 2.1 `SEXO`: grafia inconsistente e ausentes (0,7 pt)
+
+**Q3.** Liste as grafias de `SEXO` com `count()`. Depois padronize em duas categorias — `"Masculino"` e `"Feminino"` — usando `case_when()`. Valores em branco devem virar `NA`.
+
+```{r q3}
+# Diagnóstico
+nascimentos |> count(SEXO)
+
+# Padronização
+
+nascimentos <- nascimentos |>
+  mutate(
+    SEXO = case_when(
+      SEXO %in% c("M", "m", "masc", "Masculino", "MASCULINO", "masculino") ~ "Masculino",
+      SEXO %in% c("F", "f", "Fem", "fem", "Feminino", "FEMININO", "feminino") ~ "Feminino",
+      TRUE ~ NA_character_
+    )
+  )
+nascimentos |> count(SEXO)
+```
+
+## 2.2 `PESO_GRAMAS`: texto, negativos e branco (0,6 pt)
+
+**Q4.** Converta `PESO_GRAMAS` para numérico, diagnostique quantos `NA` e quantos negativos existem e, em seguida, remova os registros com peso ausente ou negativo.
+
+```{r q4}
+nascimentos <- nascimentos |>
+  mutate(PESO_GRAMAS = suppressWarnings(as.numeric(PESO_GRAMAS)))
+
+sum(is.na(nascimentos$PESO_GRAMAS))
+sum(nascimentos$PESO_GRAMAS < 0, na.rm = TRUE)
+cat("NA:", sum(is.na(nascimentos$PESO_GRAMAS)), "\n")
+cat(
+  "Negativos:",
+    sum(nascimentos$PESO_GRAMAS < 0, na.rm = TRUE), "\n")
+
+# DECISÃO:
+nascimentos <- nascimentos |>
+  filter(
+    !is.na(PESO_GRAMAS),
+    PESO_GRAMAS >= 0
+  )
+
+cat("Linhas após tratar PESO_GRAMAS:", nrow(nascimentos), "\n")
+```
+
+## 2.3 `IDADE_MAE`: valores impossíveis e ausentes (0,6 pt)
+
+**Q5.** Defina um critério plausível para a idade da mãe, mostre os casos suspeitos e filtre. Justifique o critério no comentário.
+
+```{r q5}
+# Mostre os casos suspeitos
+nascimentos |>
+  filter(
+    IDADE_MAE < 10 |
+      IDADE_MAE > 55 | 
+    is.na(IDADE_MAE)
+    ) |>
+  count(IDADE_MAE)
+
+# DECISÃO / critério adotado:
+# Como critério plausível, foi considerado apenas o registro que se mantivesse dentro das idades 10 e 55 anos.
+# Fora do intervalo determinado ou ausentes, foram removidos.
+nascimentos <- nascimentos |>
+  filter(
+    !is.na(IDADE_MAE),
+    IDADE_MAE >= 10,
+    IDADE_MAE <= 55
+    )
+
+cat("Linhas após tratar IDADE_MAE:", nrow(nascimentos), "\n")
+```
+
+## 2.4 `UF`: siglas inválidas (0,3 pt)
+
+**Q6.** Usando as siglas válidas da dimensão `uf_ref`, identifique e remova as `UF` inválidas.
+
+```{r q6}
+ufs_validas <- uf_ref$UF
+nascimentos |>
+  filter(!UF %in% ufs_validas) |>
+  count(UF)
+
+# Remova
+nascimentos <- nascimentos |>
+  filter(UF %in% ufs_validas)
+
+cat("Linhas após tratar UF:", nrow(nascimentos), "\n")
+```
+
+## 2.5 Registros duplicados (0,3 pt)
+
+**Q7.** Quantas linhas estão duplicadas? Remova-as.
+
+```{r q7}
+sum(duplicated(nascimentos))
+
+cat("Duplicadas:", sum(duplicated(nascimentos)), "\n")
+
+nascimentos <- nascimentos |>
+  distinct()
+
+cat("Linhas após remover duplicatas:", nrow(nascimentos), "\n")
+```
+
+---
+
+# Parte 3 — Variáveis derivadas (1,5 pt)
+
+## 3.1 Rótulo de tipo de parto (0,3 pt)
+
+**Q8.** Crie `TIPO_PARTO_LABEL` com `if_else()`: 1 = `"Vaginal"`, 2 = `"Cesareo"`.
+
+```{r q8}
+nascimentos <- nascimentos |>
+  mutate(
+    TIPO_PARTO_LABEL = if_else(
+      TIPO_PARTO == 1,
+      "Vaginal",
+      "Cesareo"
+    )
+    )
+
+nascimentos |> count(TIPO_PARTO, TIPO_PARTO_LABEL)
+```
+
+## 3.2 Baixo peso e prematuridade (0,7 pt)
+
+**Q9.** Crie duas variáveis com `case_when()` (ou `if_else()`):
+
+- `BAIXO_PESO`: `"Sim"` se `PESO_GRAMAS < 2500`, senão `"Nao"`.
+- `PREMATURO`: `"Sim"` se `SEMANAS_GESTACAO < 37`, senão `"Nao"`.
+
+```{r q9}
+nascimentos <- nascimentos |>
+  mutate(
+    BAIXO_PESO = if_else(
+      PESO_GRAMAS < 2500,
+      "Sim",
+      "Nao"
+    ),
+    PREMATURO  = if_else(
+      SEMANAS_GESTACAO < 37,
+      "Sim",
+      "Nao"
+    )
+  )
+
+nascimentos |> count(BAIXO_PESO)
+nascimentos |> count(PREMATURO)
+```
+
+## 3.3 Faixa etária da mãe (0,5 pt)
+
+**Q10.** Crie `FAIXA_IDADE_MAE` com `case_when()`: `"Adolescente"` (< 20), `"Adulta"` (20 a 34), `"35 ou mais"` (>= 35).
+
+```{r q10}
+nascimentos <- nascimentos |>
+  mutate(
+    FAIXA_IDADE_MAE = case_when(
+      IDADE_MAE < 20 ~ "Adolescente",
+      IDADE_MAE >= 20 & IDADE_MAE <=34 ~ "Adulta",
+      IDADE_MAE >= 35 ~"35 ou mais"
+    )
+  )
+
+nascimentos |> count(FAIXA_IDADE_MAE)
+```
+
+---
+
+# Parte 4 — Análise com `dplyr` (1,5 pt)
+
+## 4.1 Indicadores por região (via `join`) (0,8 pt)
+
+**Q11.** Junte `nascimentos` com `uf_ref` (por `UF`) e, **por região**, calcule: número de nascimentos, % de cesáreas, % de baixo peso e % de prematuros. Ordene pela % de cesáreas (maior primeiro).
+
+```{r q11}
+nascimentos |>
+  inner_join(uf_ref, by = "UF") |>
+  group_by(REGIAO) |>
+  summarise(
+    n             = n(),
+    pct_cesarea   = round(mean(TIPO_PARTO == 2) * 100, 1),
+    pct_baixopeso = round(mean(BAIXO_PESO == "Sim") * 100, 1),
+    pct_prematuro = round(mean(PREMATURO == "Sim") * 100, 1),
+    .groups       = "drop"
+  ) |>
+  arrange(desc(pct_cesarea))
+```
+
+## 4.2 Tabela formatada para o relatório (0,7 pt)
+
+**Q12.** Produza uma tabela de resumo com `kableExtra` contendo: total de nascimentos, peso médio (g), % de cesáreas e % de baixo peso. Formate com `kable()` + `kable_styling()`.
+
+```{r q12}
+resumo <- data.frame(
+  Indicador = c("Nascimentos", "Peso médio (g)",
+                "% Cesáreas", "% Baixo peso"),
+  Valor = c(
+    nrow(nascimentos),
+    round(mean(nascimentos$PESO_GRAMAS), 0),
+    round(mean(nascimentos$TIPO_PARTO == 2) * 100, 1),
+    round(mean(nascimentos$BAIXO_PESO == "Sim") * 100, 1)
+    
+  )
+)
+
+# Formate a tabela com kable() + kable_styling()
+kable(
+  resumo,
+  caption =  "Resumo dos Indicadores"
+) |>
+  kable_styling(
+    full_width = FALSE, 
+    bootstrap_options = c ("striped", "hover")
+  )
+```
+
+---
+
+# Parte 5 — Pipeline SQL→R (2,5 pt)
+
+## 5.1 Criando o banco (0,5 pt)
+
+**Q13.** Crie um banco SQLite e grave nele as tabelas `nascimentos` e `uf_ref`. Liste as tabelas do banco.
+
+```{r q13}
+con <- dbConnect(RSQLite::SQLite(), "nascimentos.sqlite")
+
+dbWriteTable(con, "nascimentos", nascimentos, overwrite = TRUE)
+
+dbWriteTable(con, "uf_ref", uf_ref, overwrite = TRUE)
+
+dbListTables(con)
+```
+
+## 5.2 `SELECT`, `WHERE`, `ORDER BY`, `LIMIT` (0,6 pt)
+
+**Q14.** Escreva uma consulta SQL que retorne `ANO`, `UF`, `IDADE_MAE` e `PESO_GRAMAS` dos **10 bebês com menor peso** entre os **prematuros** (`PREMATURO = 'Sim'`), ordenados do menor para o maior peso.
+
+```{r q14}
+dbGetQuery(con, "
+SELECT ANO, UF, IDADE_MAE, PESO_GRAMAS
+FROM nascimentos
+WHERE PREMATURO = 'Sim'
+ORDER BY PESO_GRAMAS
+LIMIT 10
+")
+```
+
+## 5.3 `GROUP BY` + `HAVING` (0,7 pt)
+
+**Q15.** Em SQL, calcule a **% de cesáreas por UF**, mostrando apenas as UFs com **mais de 100 nascimentos**. Ordene da maior % para a menor.
+
+```{r q15}
+dbGetQuery(con, "
+  SELECT UF,
+         COUNT(*) AS n,
+         ROUND(AVG(CASE WHEN TIPO_PARTO = 2 THEN 1.0 ELSE 0 END) * 100, 1) AS pct_cesarea
+  FROM nascimentos
+  GROUP BY UF
+  HAVING COUNT (*) > 100
+  ORDER BY pct_cesarea DESC
+")
+```
+
+## 5.4 `JOIN` (0,5 pt)
+
+**Q16.** Em SQL, junte `nascimentos` com `uf_ref` para obter o **número de nascimentos por REGIÃO**. Ordene do maior para o menor.
+
+```{r q16}
+dbGetQuery(con, "
+  SELECT
+  r.REGIAO, 
+  COUNT(*) AS n
+  FROM nascimentos AS n_
+  INNER JOIN uf_ref AS r
+    ON n_.UF = r.UF
+  GROUP BY r.REGIAO
+  ORDER BY n DESC
+")
+```
+
+## 5.5 Encerrando (0,2 pt)
+
+**Q17.** Feche a conexão com o banco.
+
+```{r q17}
+dbDisconnect(con)
+```
+
+---
+
+# Parte 6 — Interpretação (0,5 pt)
+
+**Q18.** Responda nos comentários, com base nos seus resultados:
+
+```{r q18}
+# 1. Quantos registros foram excluídos no total na limpeza (Parte 2)?
+#    Após a limpeza, 570 arquivos foram excluídos. 
+
+# 2. As análises da Parte 4 (dplyr) e da Parte 5 (SQL) deram resultados
+#    coerentes entre si? O que isso mostra sobre as duas linguagens?
+#    As análises foram coerentes entre si, mostrando que com sintaxes diferentes, é possivel realizar as mesmas consultas e análises do banco de dados em questão.
+
+# 3. Qual região teve a maior proporção de cesáreas? Comente brevemente.
+#    De acordo com a tabela da questão 11, é possível visualizar que na região Norte houve 58,8% de cesáreas, sendo a maior proporção. 
+```
+
+---
+
+# Quadro de pontuação
+
+| Parte | Conteúdo | Pontos |
+|---|---|---|
+| 1 | Importação e diagnóstico | 1,5 |
+| 2 | Limpeza com `dplyr` | 2,5 |
+| 3 | Variáveis derivadas | 1,5 |
+| 4 | Análise com `dplyr` + tabela | 1,5 |
+| 5 | Pipeline SQL→R | 2,5 |
+| 6 | Interpretação | 0,5 |
+| **Total** | | **10,0** |
+
+: Distribuição da nota
